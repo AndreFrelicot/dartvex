@@ -264,6 +264,35 @@ class BetterAuthClient {
     });
   }
 
+  /// Changes the password of an authenticated user.
+  ///
+  /// Pass the Better Auth session token as [sessionToken]. Existing sessions
+  /// remain valid by default, and the method returns `null`.
+  ///
+  /// When [revokeOtherSessions] is true, Better Auth revokes existing sessions,
+  /// including the current one, and returns a replacement session token. Use
+  /// that token to restore authentication, for example with a new provider's
+  /// `initialSessionToken`.
+  Future<String?> changePassword({
+    required String sessionToken,
+    required String currentPassword,
+    required String newPassword,
+    bool revokeOtherSessions = false,
+  }) async {
+    const route = '/change-password';
+    final path = '$basePath$route';
+    final response = await _post(
+        route,
+        {
+          'currentPassword': currentPassword,
+          'newPassword': newPassword,
+          'revokeOtherSessions': revokeOtherSessions,
+        },
+        bearerToken: sessionToken);
+    final body = _decodeObjectBody(path, response);
+    return revokeOtherSessions ? _extractSessionToken(response, body) : null;
+  }
+
   /// Sends a magic link email.
   ///
   /// Better Auth's default emailed link opens `/magic-link/verify` in a

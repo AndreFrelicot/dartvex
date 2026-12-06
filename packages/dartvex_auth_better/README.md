@@ -256,7 +256,23 @@ the server: the current one, or one that `signIn()` / `signUp()` created for
 another account and that was not installed yet. `logout()` waits for both
 sign-out requests before it completes.
 
-### 6. Password recovery and magic links
+### 6. Change password
+
+```dart
+await authClient.changePassword(
+  sessionToken: session.sessionToken,
+  currentPassword: currentPassword,
+  newPassword: newPassword,
+);
+```
+
+The request uses the signed-in user's Better Auth session token. By default,
+existing sessions stay active. With `revokeOtherSessions: true`, Better Auth
+revokes existing sessions and the method returns a replacement token. Replace
+any persisted session token and restore authentication using the new token as
+`initialSessionToken`, as in the session restore example above.
+
+### 7. Password recovery and magic links
 
 ```dart
 await authClient.forgotPassword(
@@ -354,6 +370,8 @@ All adapter errors are `BetterAuthException`s (a `ConvexException`):
 - `signIn({email, password})` — authenticate, returns `BetterAuthSession`
 - `forgotPassword({email, redirectTo?})` — send password reset email
 - `resetPassword({token, newPassword})` — confirm password reset
+- `changePassword({sessionToken, currentPassword, newPassword, revokeOtherSessions?})`
+  — change the signed-in user's password and return a replacement token when revoking sessions
 - `sendMagicLink({email, callbackURL?})` — send passwordless sign-in link
 - `verifyMagicLink({token})` — exchange magic link token for a session
 - `signOut({sessionToken})` — end session

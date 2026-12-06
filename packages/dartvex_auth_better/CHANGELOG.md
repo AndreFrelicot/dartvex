@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `BetterAuthClient.changePassword()` lets signed-in users change their password.
+  Optional session revocation returns a replacement session token.
+
 ## [0.4.2] - 2026-11-20
 
 ### Changed
