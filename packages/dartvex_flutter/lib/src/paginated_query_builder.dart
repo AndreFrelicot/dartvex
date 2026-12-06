@@ -41,8 +41,8 @@ typedef PaginatedQueryWidgetBuilder<T> =
 ///
 /// [error] is the server or transport error of the failing page, or a
 /// [ConvexDecodeException] when an item could not be decoded. [items] are the
-/// items decoded before the failure, and [retry] restarts the query from the
-/// first page.
+/// items decoded before the failure. [retry] restarts from the first page
+/// while the same query is still in an error state.
 typedef PaginatedQueryErrorWidgetBuilder<T> =
     Widget Function(
       BuildContext context,
@@ -330,8 +330,8 @@ class _PaginatedQueryBuilderState<T> extends State<PaginatedQueryBuilder<T>>
     _query?.loadMore();
   }
 
-  void _retry() {
-    if (_client == null) {
+  void _retry(int generation) {
+    if (generation != _queryGeneration || _status != PaginationStatus.error) {
       return;
     }
     applyAndRebuild(_start);
@@ -352,7 +352,8 @@ class _PaginatedQueryBuilderState<T> extends State<PaginatedQueryBuilder<T>>
     if (errorBuilder != null &&
         _status == PaginationStatus.error &&
         error != null) {
-      return errorBuilder(context, error, _items, _retry);
+      final generation = _queryGeneration;
+      return errorBuilder(context, error, _items, () => _retry(generation));
     }
     return widget.builder(context, _items, _loadMore, _status);
   }
