@@ -14,6 +14,7 @@ void main() {
     String query = 'items:list',
     Map<String, dynamic>? args,
     int pageSize = 2,
+    PaginatedQueryErrorWidgetBuilder<Map<String, dynamic>>? errorBuilder,
   }) {
     return Directionality(
       textDirection: TextDirection.ltr,
@@ -24,6 +25,7 @@ void main() {
           args: args,
           pageSize: pageSize,
           fromJson: (json) => json,
+          errorBuilder: errorBuilder,
           builder: (context, items, loadMore, status) {
             onBuild(items, status);
             return GestureDetector(
@@ -233,6 +235,52 @@ void main() {
     );
 
     expect(capturedStatus, PaginationStatus.error);
+  });
+
+  testWidgets('retry only restarts the failed query that supplied it', (
+    tester,
+  ) async {
+    final client = connectedClient();
+    late VoidCallback retry;
+
+    Widget build(String channel) => buildPaginated(
+      client: client,
+      args: {'channel': channel},
+      onBuild: (_, _) {},
+      errorBuilder: (_, _, _, onRetry) {
+        retry = onRetry;
+        return const SizedBox();
+      },
+    );
+
+    await tester.pumpWidget(build('first'));
+    client.paginatedQueryCalls.single.query.emitStreamError(
+      StateError('first query failed'),
+    );
+    await tester.pump();
+    final firstRetry = retry;
+
+    client.paginatedQueryCalls.single.query.emitPage(
+      const [],
+      status: ConvexPaginationStatus.canLoadMore,
+    );
+    await tester.pump();
+    firstRetry();
+    expect(client.paginatedQueryCalls, hasLength(1));
+
+    await tester.pumpWidget(build('second'));
+    client.paginatedQueryCalls.last.query.emitStreamError(
+      StateError('second query failed'),
+    );
+    await tester.pump();
+
+    firstRetry();
+    expect(client.paginatedQueryCalls, hasLength(2));
+
+    retry();
+    retry();
+    expect(client.paginatedQueryCalls, hasLength(3));
+    expect(client.paginatedQueryCalls.last.args, {'channel': 'second'});
   });
 
   testWidgets('maps item decode failures to error status and reports them', (
