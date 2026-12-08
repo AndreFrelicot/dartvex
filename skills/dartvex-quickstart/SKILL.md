@@ -4,7 +4,7 @@ description: Connect a Dart or Flutter app to a Convex backend with the dartvex 
 license: MIT
 metadata:
   author: AndreFrelicot
-  ecosystem-version: "0.4.2"
+  ecosystem-version: "0.4.3"
 ---
 
 # Dartvex Quickstart
@@ -23,7 +23,7 @@ Flutter app (pulls in `dartvex` automatically):
 ```yaml
 dependencies:
   dartvex: ^0.4.2
-  dartvex_flutter: ^0.4.2
+  dartvex_flutter: ^0.4.3
 ```
 
 Pure Dart (CLI, server):

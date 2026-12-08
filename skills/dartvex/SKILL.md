@@ -4,7 +4,7 @@ description: Entry point for building Dart and Flutter apps on Convex with the d
 license: MIT
 metadata:
   author: AndreFrelicot
-  ecosystem-version: "0.4.2"
+  ecosystem-version: "0.4.3"
 ---
 
 # Dartvex Development

@@ -4,7 +4,7 @@ description: Add authentication to a Dart/Flutter app on Convex - Better Auth em
 license: MIT
 metadata:
   author: AndreFrelicot
-  ecosystem-version: "0.4.2"
+  ecosystem-version: "0.4.3"
 ---
 
 # Authenticate a Dartvex App
@@ -32,7 +32,7 @@ client's auth state never diverges from the provider's.
 ```yaml
 dependencies:
   dartvex: ^0.4.2
-  dartvex_auth_better: ^0.4.2
+  dartvex_auth_better: ^0.4.3
 ```
 
 The example backend pins `better-auth` 1.7.17, `@convex-dev/better-auth`
@@ -200,6 +200,37 @@ Convex client would stay authenticated until its JWT expires.
 If the app also uses `dartvex_local`, call `localClient.reset()` on sign-out
 or user switch so the next user neither sees cached results nor replays
 queued mutations of the previous one.
+
+### Change password
+
+```dart
+await authClient.changePassword(
+  sessionToken: session.sessionToken,
+  currentPassword: currentPassword,
+  newPassword: newPassword,
+);
+```
+
+By default other sessions stay active and it returns `null`. With
+`revokeOtherSessions: true`, Better Auth revokes **all** of the user's
+sessions, including the current one, and `changePassword` returns the
+replacement `BetterAuthSession`: hand it to the provider, as for a magic link.
+
+```dart
+final newSession = await authClient.changePassword(
+  sessionToken: session.sessionToken,
+  currentPassword: currentPassword,
+  newPassword: newPassword,
+  revokeOtherSessions: true,
+);
+provider.adoptSession(newSession!);
+await authedClient.loginFromCache();
+await secureStorage.write(key: 'session_token', value: newSession.sessionToken);
+```
+
+If the replacement session cannot be activated, it throws a non-retryable
+`BetterAuthException`: the password was changed, so sign in again with the new
+password.
 
 ### Password reset
 
