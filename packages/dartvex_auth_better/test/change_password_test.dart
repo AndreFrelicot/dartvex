@@ -5,6 +5,39 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:test/test.dart';
 
+const _user = '{"id":"user-1","email":"user@example.com","name":"User"}';
+
+/// Requests seen by [_revokingClient], as `METHOD path [Authorization]`.
+typedef _Log = List<String>;
+
+/// A client whose `/change-password` answers [changeResponse] and whose
+/// `/convex/token` answers [convexTokenResponse] (a JWT by default).
+BetterAuthClient _revokingClient(
+  _Log log, {
+  required http.Response Function() changeResponse,
+  http.Response Function()? convexTokenResponse,
+}) {
+  return BetterAuthClient(
+    baseUrl: 'https://example.convex.site',
+    httpClient: MockClient((request) async {
+      log.add(
+        '${request.method} ${request.url.path} '
+        '${request.headers['Authorization']}',
+      );
+      switch (request.url.path) {
+        case '/api/auth/change-password':
+          return changeResponse();
+        case '/api/auth/convex/token':
+          return convexTokenResponse?.call() ??
+              http.Response('{"token":"convex-jwt"}', 200);
+        case '/api/auth/sign-out':
+          return http.Response('{"success":true}', 200);
+      }
+      return http.Response('not found', 404);
+    }),
+  );
+}
+
 void main() {
   group('BetterAuthClient.changePassword', () {
     for (final baseUrl in [
@@ -29,10 +62,7 @@ void main() {
                 'newPassword': 'NewPass123',
                 'revokeOtherSessions': false,
               });
-              return http.Response(
-                '{"token":null,"user":{"id":"user-1"}}',
-                200,
-              );
+              return http.Response('{"token":null,"user":$_user}', 200);
             }),
           );
           expect(
@@ -47,49 +77,145 @@ void main() {
       );
     }
 
-    test('returns the replacement token when revoking sessions', () async {
+    test('returns the replacement session when revoking sessions', () async {
+      final log = <String>[];
+      final client = _revokingClient(
+        log,
+        changeResponse: () =>
+            http.Response('{"token":"replacement-token","user":$_user}', 200),
+      );
+      final session = await client.changePassword(
+        sessionToken: 'session-token',
+        currentPassword: 'OldPass123',
+        newPassword: 'NewPass123',
+        revokeOtherSessions: true,
+      );
+      expect(session, isNotNull);
+      expect(session!.sessionToken, 'replacement-token');
+      expect(session.token, 'convex-jwt');
+      expect(session.userId, 'user-1');
+      expect(session.email, 'user@example.com');
+      expect(session.name, 'User');
+      expect(log, [
+        'POST /api/auth/change-password Bearer session-token',
+        'GET /api/auth/convex/token Bearer replacement-token',
+      ]);
+    });
+
+    test('sends revokeOtherSessions: true', () async {
       final client = BetterAuthClient(
         baseUrl: 'https://example.convex.site',
         httpClient: MockClient((request) async {
+          if (request.url.path == '/api/auth/convex/token') {
+            return http.Response('{"token":"convex-jwt"}', 200);
+          }
           expect(
             (jsonDecode(request.body) as Map)['revokeOtherSessions'],
             true,
           );
-          return http.Response('{"token":"replacement-token","user":{}}', 200);
+          return http.Response(
+            '{"token":"replacement-token","user":$_user}',
+            200,
+          );
         }),
       );
-      expect(
-        await client.changePassword(
-          sessionToken: 'session-token',
-          currentPassword: 'OldPass123',
-          newPassword: 'NewPass123',
-          revokeOtherSessions: true,
-        ),
-        'replacement-token',
+      await client.changePassword(
+        sessionToken: 'session-token',
+        currentPassword: 'OldPass123',
+        newPassword: 'NewPass123',
+        revokeOtherSessions: true,
       );
     });
 
     test('prefers the replacement bearer token header', () async {
-      final client = BetterAuthClient(
-        baseUrl: 'https://example.convex.site',
-        httpClient: MockClient(
-          (_) async => http.Response(
-            '{"token":"replacement-token","user":{}}',
-            200,
-            headers: {'set-auth-token': 'signed-replacement-token'},
-          ),
+      final log = <String>[];
+      final client = _revokingClient(
+        log,
+        changeResponse: () => http.Response(
+          '{"token":"replacement-token","user":$_user}',
+          200,
+          headers: {'set-auth-token': 'signed-replacement-token'},
         ),
       );
+      final session = await client.changePassword(
+        sessionToken: 'session-token',
+        currentPassword: 'OldPass123',
+        newPassword: 'NewPass123',
+        revokeOtherSessions: true,
+      );
+      expect(session!.sessionToken, 'signed-replacement-token');
       expect(
-        await client.changePassword(
-          sessionToken: 'session-token',
-          currentPassword: 'OldPass123',
-          newPassword: 'NewPass123',
-          revokeOtherSessions: true,
-        ),
-        'signed-replacement-token',
+        log.last,
+        'GET /api/auth/convex/token Bearer signed-replacement-token',
       );
     });
+
+    test('uses the Convex JWT cookie without fetching a token', () async {
+      final log = <String>[];
+      final client = _revokingClient(
+        log,
+        changeResponse: () => http.Response(
+          '{"token":"replacement-token","user":$_user}',
+          200,
+          headers: {
+            'set-cookie': 'better-auth.convex_jwt=cookie-jwt; Path=/; HttpOnly',
+          },
+        ),
+      );
+      final session = await client.changePassword(
+        sessionToken: 'session-token',
+        currentPassword: 'OldPass123',
+        newPassword: 'NewPass123',
+        revokeOtherSessions: true,
+      );
+      expect(session!.token, 'cookie-jwt');
+      expect(log, hasLength(1));
+    });
+
+    for (final (label, response) in [
+      ('rejects', () => http.Response('{"message":"Unauthorized"}', 401)),
+      ('fails on', () => http.Response('unavailable', 503)),
+    ]) {
+      test(
+        'signs out the replacement session when /convex/token $label it',
+        () async {
+          final log = <String>[];
+          final client = _revokingClient(
+            log,
+            changeResponse: () => http.Response(
+              '{"token":"replacement-token","user":$_user}',
+              200,
+            ),
+            convexTokenResponse: response,
+          );
+          await expectLater(
+            client.changePassword(
+              sessionToken: 'session-token',
+              currentPassword: 'OldPass123',
+              newPassword: 'NewPass123',
+              revokeOtherSessions: true,
+            ),
+            throwsA(
+              isA<BetterAuthException>()
+                  .having((e) => e.retryable, 'retryable', isFalse)
+                  .having(
+                    (e) => e.message,
+                    'message',
+                    allOf(
+                      contains('changed the password'),
+                      contains('sign in again with the new password'),
+                    ),
+                  ),
+            ),
+          );
+          await Future<void>.delayed(Duration.zero);
+          expect(
+            log.last,
+            'POST /api/auth/sign-out Bearer replacement-token',
+          );
+        },
+      );
+    }
 
     for (final status in [200, 400, 401]) {
       test('surfaces Better Auth errors with status $status', () async {
@@ -109,11 +235,33 @@ void main() {
             newPassword: 'NewPass123',
           ),
           throwsA(
-            isA<BetterAuthException>().having(
-              (e) => e.message,
-              'message',
-              contains('Invalid password'),
-            ),
+            isA<BetterAuthException>()
+                .having(
+                    (e) => e.message, 'message', contains('Invalid password'))
+                .having((e) => e.code, 'code', 'INVALID_PASSWORD')
+                .having((e) => e.retryable, 'retryable', isFalse),
+          ),
+        );
+      });
+    }
+
+    for (final status in [429, 503]) {
+      test('marks status $status as retryable', () async {
+        final client = BetterAuthClient(
+          baseUrl: 'https://example.convex.site',
+          httpClient: MockClient(
+            (_) async => http.Response('{"message":"Try later"}', status),
+          ),
+        );
+        await expectLater(
+          client.changePassword(
+            sessionToken: 'session-token',
+            currentPassword: 'OldPass123',
+            newPassword: 'NewPass123',
+          ),
+          throwsA(
+            isA<BetterAuthException>()
+                .having((e) => e.retryable, 'retryable', isTrue),
           ),
         );
       });
@@ -139,11 +287,11 @@ void main() {
     test(
       'rejects revocation responses missing the replacement token',
       () async {
-        final client = BetterAuthClient(
-          baseUrl: 'https://example.convex.site',
-          httpClient: MockClient(
-            (_) async => http.Response('{"token":null,"user":{}}', 200),
-          ),
+        final log = <String>[];
+        final client = _revokingClient(
+          log,
+          changeResponse: () =>
+              http.Response('{"token":null,"user":$_user}', 200),
         );
         await expectLater(
           client.changePassword(
@@ -152,9 +300,40 @@ void main() {
             newPassword: 'NewPass123',
             revokeOtherSessions: true,
           ),
-          throwsA(isA<BetterAuthException>()),
+          throwsA(
+            isA<BetterAuthException>()
+                .having((e) => e.retryable, 'retryable', isFalse)
+                .having(
+                  (e) => e.message,
+                  'message',
+                  contains('did not return a replacement session token'),
+                ),
+          ),
         );
+        expect(log, hasLength(1));
       },
     );
+
+    test('keeps passwords out of error messages', () async {
+      final client = BetterAuthClient(
+        baseUrl: 'https://example.convex.site',
+        httpClient: MockClient(
+          (_) async => http.Response('{"message":"Invalid password"}', 400),
+        ),
+      );
+      try {
+        await client.changePassword(
+          sessionToken: 'session-token',
+          currentPassword: 'OldSecret!',
+          newPassword: 'NewSecret!',
+        );
+        fail('expected a BetterAuthException');
+      } on BetterAuthException catch (error) {
+        final text = '$error ${error.message} ${error.data}';
+        expect(text, isNot(contains('OldSecret!')));
+        expect(text, isNot(contains('NewSecret!')));
+        expect(text, isNot(contains('session-token')));
+      }
+    });
   });
 }

@@ -269,11 +269,22 @@ class BetterAuthClient {
   /// Pass the Better Auth session token as [sessionToken]. Existing sessions
   /// remain valid by default, and the method returns `null`.
   ///
-  /// When [revokeOtherSessions] is true, Better Auth revokes existing sessions,
-  /// including the current one, and returns a replacement session token. Use
-  /// that token to restore authentication, for example with a new provider's
-  /// `initialSessionToken`.
-  Future<String?> changePassword({
+  /// When [revokeOtherSessions] is true, Better Auth revokes **all** of the
+  /// user's sessions, including the current one, and starts a replacement
+  /// session, which this method returns. A `ConvexBetterAuthProvider` that is
+  /// signed in still holds the revoked token: hand the returned session to
+  /// `provider.adoptSession(...)`, call `authedClient.loginFromCache()`, then
+  /// persist its [BetterAuthSession.sessionToken]. If the replacement session
+  /// cannot be activated (no token returned, or the Convex token endpoint
+  /// fails), it is signed out and a non-retryable [BetterAuthException] is
+  /// thrown: the password was changed, so the user signs in again with the
+  /// new password.
+  ///
+  /// A transport error or timeout throws a `retryable` [BetterAuthException],
+  /// but the change may already have been applied on the server. With
+  /// [revokeOtherSessions], [sessionToken] is then revoked and a retry fails;
+  /// fall back to signing in with the new password.
+  Future<BetterAuthSession?> changePassword({
     required String sessionToken,
     required String currentPassword,
     required String newPassword,
@@ -282,15 +293,57 @@ class BetterAuthClient {
     const route = '/change-password';
     final path = '$basePath$route';
     final response = await _post(
-        route,
-        {
-          'currentPassword': currentPassword,
-          'newPassword': newPassword,
-          'revokeOtherSessions': revokeOtherSessions,
-        },
-        bearerToken: sessionToken);
+      route,
+      {
+        'currentPassword': currentPassword,
+        'newPassword': newPassword,
+        'revokeOtherSessions': revokeOtherSessions,
+      },
+      bearerToken: sessionToken,
+    );
     final body = _decodeObjectBody(path, response);
-    return revokeOtherSessions ? _extractSessionToken(response, body) : null;
+    if (!revokeOtherSessions) {
+      return null;
+    }
+
+    final bodyToken = body['token'];
+    if (!_hasSessionCredential(response) &&
+        !(bodyToken is String && bodyToken.isNotEmpty)) {
+      throw BetterAuthException(
+        'Better Auth changed the password and revoked all sessions ($path) '
+        'but did not return a replacement session token '
+        '(status ${response.statusCode}). Sign in again with the new '
+        'password. Mobile and desktop clients need the bearer() plugin, and '
+        'Flutter web clients must expose set-auth-token through CORS.',
+      );
+    }
+    final replacementToken = _extractSessionToken(response, body);
+    try {
+      final user = _asObject(body['user']);
+      final userId = _stringField(user, 'id');
+      final email = _stringField(user, 'email');
+      final name = _nullableStringField(user, 'name');
+      final convexJwt = _extractCookieValue(response, _convexJwtCookieName) ??
+          await _fetchConvexToken(replacementToken);
+      return BetterAuthSession(
+        token: convexJwt,
+        sessionToken: replacementToken,
+        userId: userId,
+        email: email,
+        name: name,
+      );
+    } on BetterAuthException catch (error) {
+      signOut(sessionToken: replacementToken).then<void>(
+        (_) {},
+        onError: (Object _) {},
+      );
+      throw BetterAuthException(
+        'Better Auth changed the password and revoked all sessions ($path), '
+        'but the replacement session could not be activated: '
+        '${error.message} It is being signed out; sign in again with the '
+        'new password.',
+      );
+    }
   }
 
   /// Sends a magic link email.

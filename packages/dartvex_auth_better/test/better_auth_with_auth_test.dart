@@ -20,12 +20,14 @@ void main() {
     late ConvexClientWithAuth<BetterAuthSession> authed;
     var sessionValid = true;
     var tokenCounter = 0;
+    late Set<String> revokedSessions;
 
     setUp(() {
       adapter = _FakeWebSocketAdapter();
       httpRequests = <String>[];
       sessionValid = true;
       tokenCounter = 0;
+      revokedSessions = <String>{};
       final mock = MockClient((request) async {
         final path = request.url.path;
         final auth = request.headers['Authorization'];
@@ -45,8 +47,22 @@ void main() {
             },
           );
         }
+        if (path == '/api/auth/change-password') {
+          // revokeOtherSessions: Better Auth deletes every session of the
+          // user, including the current one, and starts a new one.
+          revokedSessions.add(auth!.substring('Bearer '.length));
+          return http.Response(
+            jsonEncode({
+              'token': 'ses_new',
+              'user': {'id': 'u1', 'email': 'alice@example.com'},
+            }),
+            200,
+            headers: {'set-auth-token': 'ses_new'},
+          );
+        }
         if (path == '/api/auth/get-session') {
-          if (!sessionValid) {
+          if (!sessionValid ||
+              revokedSessions.contains(auth?.substring('Bearer '.length))) {
             return http.Response('null', 200);
           }
           return http.Response(
@@ -145,6 +161,48 @@ void main() {
       expect(
         httpRequests.where((request) => request.contains('/convex/token')),
         isEmpty,
+      );
+    });
+
+    test(
+        'a password change that revokes sessions keeps the user signed in '
+        'through adoptSession', () async {
+      provider.email = 'alice@example.com';
+      provider.password = 'pw';
+      final session = await authed.login();
+      adapter.confirmAuth();
+      await _waitUntil(
+        () => authed.currentAuthState is AuthAuthenticated<BetterAuthSession>,
+        reason: 'authenticated state',
+      );
+
+      final replacement = await provider.client.changePassword(
+        sessionToken: session.sessionToken,
+        currentPassword: 'pw',
+        newPassword: 'pw2',
+        revokeOtherSessions: true,
+      );
+      expect(replacement!.sessionToken, 'ses_new');
+      // The provider's session was revoked with the others.
+      expect(
+        await provider.client.getSession(sessionToken: 'ses_alice'),
+        isNull,
+      );
+
+      provider.adoptSession(replacement);
+      final restored = await authed.loginFromCache();
+
+      expect(restored.sessionToken, 'ses_new');
+      expect(provider.cachedSession?.sessionToken, 'ses_new');
+      await adapter.waitForAuthenticate(
+        (message) => message['value'] == restored.token,
+      );
+      // Later restores use the replacement session.
+      final again = await authed.loginFromCache();
+      expect(again.sessionToken, 'ses_new');
+      expect(
+        httpRequests.last,
+        'GET /api/auth/convex/token Bearer ses_new',
       );
     });
 

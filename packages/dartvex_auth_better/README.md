@@ -267,10 +267,31 @@ await authClient.changePassword(
 ```
 
 The request uses the signed-in user's Better Auth session token. By default,
-existing sessions stay active. With `revokeOtherSessions: true`, Better Auth
-revokes existing sessions and the method returns a replacement token. Replace
-any persisted session token and restore authentication using the new token as
-`initialSessionToken`, as in the session restore example above.
+existing sessions stay active and the method returns `null`.
+
+With `revokeOtherSessions: true`, Better Auth revokes **all** of the user's
+sessions, including the current one, and the method returns the replacement
+session. The provider still holds the revoked token, so hand the new session
+to it, as for a magic link:
+
+```dart
+final newSession = await authClient.changePassword(
+  sessionToken: session.sessionToken,
+  currentPassword: currentPassword,
+  newPassword: newPassword,
+  revokeOtherSessions: true,
+);
+provider.adoptSession(newSession!);
+await authedClient.loginFromCache();
+await secureStorage.write(key: 'session_token', value: newSession.sessionToken);
+```
+
+If the replacement session cannot be activated, `changePassword()` signs it
+out and throws a non-retryable `BetterAuthException`: the password was
+changed, so ask the user to sign in again with the new password. A transport
+error or timeout is `retryable`, but the change may already have been
+applied; with `revokeOtherSessions: true` the old session token is then
+revoked and a retry fails, so fall back to signing in with the new password.
 
 ### 7. Password recovery and magic links
 
@@ -371,7 +392,7 @@ All adapter errors are `BetterAuthException`s (a `ConvexException`):
 - `forgotPassword({email, redirectTo?})` — send password reset email
 - `resetPassword({token, newPassword})` — confirm password reset
 - `changePassword({sessionToken, currentPassword, newPassword, revokeOtherSessions?})`
-  — change the signed-in user's password and return a replacement token when revoking sessions
+  — change the signed-in user's password; returns the replacement `BetterAuthSession` when revoking sessions
 - `sendMagicLink({email, callbackURL?})` — send passwordless sign-in link
 - `verifyMagicLink({token})` — exchange magic link token for a session
 - `signOut({sessionToken})` — end session
